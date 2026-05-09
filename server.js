@@ -20,7 +20,7 @@ const PORT = process.env.PORT || 3000;
 const downloads = new Map();
 
 // =========================
-// INIT DOSSIER TEMP
+// TEMP FOLDER
 // =========================
 
 if (!fs.existsSync("./temp")) {
@@ -28,7 +28,7 @@ if (!fs.existsSync("./temp")) {
 }
 
 // =========================
-// ID GENERATION
+// ID
 // =========================
 
 function generateId() {
@@ -44,51 +44,48 @@ function sleep(ms) {
 }
 
 // =========================
-// MUSICFUL API CALL
+// BEATOVEN AI GENERATION
 // =========================
 
 async function generateMusic(paroles, titre, style, genre) {
 
-    const instrumental = paroles.trim() === "" ? 1 : 0;
-
-    console.log("➡ Création tâche Musicful...");
+    console.log("➡ Beatoven AI generation...");
 
     let createResponse;
 
     try {
+        // ⚠️ ADAPTATION STANDARD API (à ajuster selon doc Beatoven)
         createResponse = await axios.post(
-            "https://api.musicful.ai/v1/music/generate",
+            "https://api.beatoven.ai/v1/generate",
             {
-                action: "auto",
-                title: titre,
-                style: style,
-                lyrics: paroles,
-                instrumental: instrumental,
-                gender: genre,
-                mv: "MFV2.0"
+                prompt: style || "ambient music",
+                title: titre || "Untitled",
+                lyrics: paroles || "",
+                voice: genre || "none" // male / female / none
             },
             {
                 headers: {
-                    "x-api-key": process.env.MUSICFUL_API_KEY,
+                    "Authorization": `Bearer ${process.env.BEATOVEN_API_KEY}`,
                     "Content-Type": "application/json"
                 },
                 timeout: 60000
             }
         );
+
     } catch (err) {
         throw {
             step: "CREATE_TASK",
-            status: err.response?.status || null,
+            status: err.response?.status,
             data: err.response?.data || err.message
         };
     }
 
-    console.log("Réponse création :", createResponse.data);
+    console.log("Create response:", createResponse.data);
 
     const taskId =
         createResponse.data?.id ||
         createResponse.data?.taskId ||
-        createResponse.data?.task_id;
+        createResponse.data?.job_id;
 
     if (!taskId) {
         throw {
@@ -97,10 +94,10 @@ async function generateMusic(paroles, titre, style, genre) {
         };
     }
 
-    console.log("Task ID :", taskId);
+    console.log("Task ID:", taskId);
 
     // =========================
-    // POLLING RESULT
+    // POLLING
     // =========================
 
     for (let i = 0; i < 120; i++) {
@@ -111,36 +108,34 @@ async function generateMusic(paroles, titre, style, genre) {
 
         try {
             statusResponse = await axios.get(
-                "https://api.musicful.ai/v1/music/tasks",
+                `https://api.beatoven.ai/v1/task/${taskId}`,
                 {
                     headers: {
-                        "x-api-key": process.env.MUSICFUL_API_KEY
+                        "Authorization": `Bearer ${process.env.BEATOVEN_API_KEY}`
                     },
-                    params: { ids: taskId },
                     timeout: 30000
                 }
             );
+
         } catch (err) {
             throw {
                 step: "GET_TASK",
-                status: err.response?.status || null,
+                status: err.response?.status,
                 data: err.response?.data || err.message
             };
         }
 
-        const task =
-            statusResponse.data?.[0] ||
-            statusResponse.data?.data?.[0];
+        const task = statusResponse.data;
 
-        console.log("Task status:", task);
+        console.log("Task:", task);
 
         if (!task) continue;
 
-        if (task.audio_url) {
-            return task.audio_url;
+        if (task.status === "completed" || task.status === "done") {
+            return task.audio_url || task.url;
         }
 
-        if (task.status === 3) {
+        if (task.status === "failed") {
             throw {
                 step: "GENERATION_FAILED",
                 data: task
@@ -150,12 +145,12 @@ async function generateMusic(paroles, titre, style, genre) {
 
     throw {
         step: "TIMEOUT",
-        data: "Music generation took too long"
+        data: "Beatoven generation timeout"
     };
 }
 
 // =========================
-// DOWNLOAD MP3
+// DOWNLOAD
 // =========================
 
 async function downloadFile(url, outputPath) {
@@ -168,6 +163,7 @@ async function downloadFile(url, outputPath) {
     });
 
     const writer = fs.createWriteStream(outputPath);
+
     response.data.pipe(writer);
 
     return new Promise((resolve, reject) => {
@@ -200,18 +196,11 @@ wss.on("connection", (ws) => {
             const [paroles, titre, style, genre] =
                 msg.substring(3).split("/");
 
-            console.log({
-                paroles,
-                titre,
-                style,
-                genre
-            });
-
             const audioUrl = await generateMusic(
                 paroles || "",
                 titre || "Sans titre",
-                style || "pop",
-                genre || "male"
+                style || "lofi",
+                genre || "none"
             );
 
             const id = generateId();
@@ -228,7 +217,8 @@ wss.on("connection", (ws) => {
 
         } catch (err) {
 
-            console.log("===== ERREUR DEBUG =====");
+            console.log("===== ERREUR =====");
+
             console.log(JSON.stringify(err, null, 2));
 
             ws.send(
@@ -239,7 +229,7 @@ wss.on("connection", (ws) => {
 });
 
 // =========================
-// DOWNLOAD ENDPOINT
+// DOWNLOAD ROUTE
 // =========================
 
 app.get("/download/:id", (req, res) => {
@@ -262,7 +252,7 @@ app.get("/download/:id", (req, res) => {
 });
 
 // =========================
-// START SERVER
+// START
 // =========================
 
 server.listen(PORT, () => {
