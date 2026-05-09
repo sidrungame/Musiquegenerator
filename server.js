@@ -34,12 +34,16 @@ function generateId() {
         .toString("hex");
 }
 
-async function sleep(ms) {
+function sleep(ms) {
 
     return new Promise(resolve => {
         setTimeout(resolve, ms);
     });
 }
+
+// ====================================
+// GENERATION MUSICFUL
+// ====================================
 
 async function generateMusic(
     paroles,
@@ -51,20 +55,25 @@ async function generateMusic(
     const instrumental =
         paroles.trim() === "" ? 1 : 0;
 
-    // =========================
-    // CREATION TACHE MUSICFUL
-    // =========================
+    console.log("Création tâche Musicful...");
 
-    const response = await axios.post(
+    const createResponse = await axios.post(
         "https://api.musicful.ai/v1/music/generate",
         {
             action: "auto",
-            title: titre,
             style: style,
-            lyrics: paroles,
             instrumental: instrumental,
             gender: genre,
-            mv: "MFV2.0"
+            mv: "MFV2.0",
+
+            // uniquement si présentes
+            ...(titre
+                ? { title: titre }
+                : {}),
+
+            ...(paroles
+                ? { lyrics: paroles }
+                : {})
         },
         {
             headers: {
@@ -72,32 +81,63 @@ async function generateMusic(
                     process.env.MUSICFUL_API_KEY,
                 "Content-Type":
                     "application/json"
-            }
+            },
+            timeout: 60000
         }
     );
 
     console.log(
-        "Réponse génération :",
-        response.data
+        "Réponse création :"
     );
 
-    const taskId =
-        response.data.id ||
-        response.data.taskId ||
-        response.data.task_id;
+    console.log(
+        JSON.stringify(
+            createResponse.data,
+            null,
+            2
+        )
+    );
+
+    // ====================================
+    // RECUPERATION TASK ID
+    // ====================================
+
+    let taskId = null;
+
+    if (typeof createResponse.data === "string") {
+
+        taskId = createResponse.data;
+
+    } else {
+
+        taskId =
+            createResponse.data.id ||
+            createResponse.data.taskId ||
+            createResponse.data.task_id ||
+            createResponse.data.data?.id;
+    }
 
     if (!taskId) {
 
         throw new Error(
-            "Impossible de récupérer le taskId"
+            "Task ID introuvable"
         );
     }
 
-    // =========================
-    // ATTENTE RESULTAT
-    // =========================
+    console.log(
+        "Task ID :",
+        taskId
+    );
+
+    // ====================================
+    // ATTENTE GENERATION
+    // ====================================
 
     for (let i = 0; i < 120; i++) {
+
+        console.log(
+            `Vérification ${i + 1}/120`
+        );
 
         await sleep(5000);
 
@@ -111,43 +151,72 @@ async function generateMusic(
                     },
                     params: {
                         ids: taskId
-                    }
+                    },
+                    timeout: 30000
                 }
             );
 
         console.log(
-            "Etat tâche :",
-            statusResponse.data
+            JSON.stringify(
+                statusResponse.data,
+                null,
+                2
+            )
         );
 
-        const task =
-            statusResponse.data[0];
+        let task = null;
+
+        if (
+            Array.isArray(
+                statusResponse.data
+            )
+        ) {
+
+            task =
+                statusResponse.data[0];
+
+        } else if (
+            statusResponse.data.data
+        ) {
+
+            task =
+                statusResponse.data.data[0];
+        }
 
         if (!task) {
+
+            console.log(
+                "Task non trouvée"
+            );
+
             continue;
         }
 
-        // =========================
-        // TERMINE
-        // =========================
+        console.log(
+            "Status :",
+            task.status
+        );
 
+        // SUCCESS
         if (
-            task.status === 2 &&
             task.audio_url
         ) {
+
+            console.log(
+                "Audio prêt !"
+            );
 
             return task.audio_url;
         }
 
-        // =========================
-        // ERREUR
-        // =========================
-
-        if (task.status === 3) {
+        // FAILED
+        if (
+            task.status === 3
+        ) {
 
             throw new Error(
                 task.fail_reason ||
-                "Generation échouée"
+                "Erreur génération Musicful"
             );
         }
     }
@@ -157,219 +226,295 @@ async function generateMusic(
     );
 }
 
+// ====================================
+// TELECHARGEMENT MP3
+// ====================================
+
 async function downloadFile(
     url,
     outputPath
 ) {
 
+    console.log(
+        "Téléchargement MP3..."
+    );
+
     const response = await axios({
         method: "GET",
         url: url,
-        responseType: "stream"
+        responseType: "stream",
+        timeout: 120000
     });
 
     const writer =
-        fs.createWriteStream(outputPath);
+        fs.createWriteStream(
+            outputPath
+        );
 
     response.data.pipe(writer);
 
-    return new Promise((resolve, reject) => {
+    return new Promise(
+        (resolve, reject) => {
 
-        writer.on("finish", resolve);
-
-        writer.on("error", reject);
-
-    });
-}
-
-wss.on("connection", (ws) => {
-
-    console.log(
-        "Client connecté"
-    );
-
-    ws.on("message", async (message) => {
-
-        try {
-
-            const msg =
-                message.toString();
-
-            // =========================
-            // FORMAT :
-            // CM|paroles/titre/style/genre
-            // =========================
-
-            if (!msg.startsWith("CM|")) {
-
-                ws.send(
-                    "commande invalide"
-                );
-
-                return;
-            }
-
-            ws.send("patientez");
-
-            const data =
-                msg.substring(3);
-
-            const parts =
-                data.split("/");
-
-            const paroles =
-                parts[0] || "";
-
-            const titre =
-                parts[1] || "Sans titre";
-
-            const style =
-                parts[2] || "pop";
-
-            const genre =
-                parts[3] || "female";
-
-            console.log({
-                paroles,
-                titre,
-                style,
-                genre
-            });
-
-            // =========================
-            // GENERATION MUSIQUE
-            // =========================
-
-            const audioUrl =
-                await generateMusic(
-                    paroles,
-                    titre,
-                    style,
-                    genre
-                );
-
-            console.log(
-                "Audio URL :",
-                audioUrl
+            writer.on(
+                "finish",
+                resolve
             );
 
-            // =========================
-            // TELECHARGEMENT MP3
-            // =========================
-
-            const id =
-                generateId();
-
-            const filePath =
-                path.join(
-                    __dirname,
-                    "temp",
-                    `${id}.mp3`
-                );
-
-            await downloadFile(
-                audioUrl,
-                filePath
-            );
-
-            downloads.set(
-                id,
-                filePath
-            );
-
-            const url =
-                `${process.env.BASE_URL}/download/${id}`;
-
-            ws.send(
-                `validé, télécharger ici "${url}"`
-            );
-
-        } catch (err) {
-
-            console.error(
-                "ERREUR COMPLETE :"
-            );
-
-            console.error(
-                err.response?.data ||
-                err.message ||
-                err
-            );
-
-            ws.send(
-                "erreur lors de la génération"
+            writer.on(
+                "error",
+                reject
             );
         }
-    });
+    );
+}
 
-    ws.on("close", () => {
+// ====================================
+// WEBSOCKET
+// ====================================
+
+wss.on(
+    "connection",
+    (ws) => {
 
         console.log(
-            "Client déconnecté"
+            "Client connecté"
         );
 
-    });
-});
+        ws.on(
+            "message",
+            async (message) => {
 
-// =========================
-// TELECHARGEMENT UNIQUE
-// =========================
+                try {
 
-app.get("/download/:id", async (req, res) => {
+                    const msg =
+                        message.toString();
 
-    const id =
-        req.params.id;
+                    console.log(
+                        "Message reçu :",
+                        msg
+                    );
 
-    if (!downloads.has(id)) {
+                    // FORMAT :
+                    // CM|paroles/titre/style/genre
 
-        return res
-            .status(404)
-            .send(
-                "fichier introuvable"
-            );
-    }
+                    if (
+                        !msg.startsWith(
+                            "CM|"
+                        )
+                    ) {
 
-    const filePath =
-        downloads.get(id);
+                        ws.send(
+                            "commande invalide"
+                        );
 
-    if (!fs.existsSync(filePath)) {
+                        return;
+                    }
 
-        downloads.delete(id);
+                    ws.send(
+                        "patientez"
+                    );
 
-        return res
-            .status(404)
-            .send(
-                "fichier supprimé"
-            );
-    }
+                    const data =
+                        msg.substring(3);
 
-    res.download(
-        filePath,
-        `${id}.mp3`,
-        (err) => {
+                    const parts =
+                        data.split("/");
 
-            try {
+                    const paroles =
+                        parts[0] || "";
 
-                fs.unlinkSync(
-                    filePath
+                    const titre =
+                        parts[1] ||
+                        "Sans titre";
+
+                    const style =
+                        parts[2] ||
+                        "pop";
+
+                    const genre =
+                        parts[3] ||
+                        "male";
+
+                    console.log({
+                        paroles,
+                        titre,
+                        style,
+                        genre
+                    });
+
+                    // ==================
+                    // GENERATION
+                    // ==================
+
+                    const audioUrl =
+                        await generateMusic(
+                            paroles,
+                            titre,
+                            style,
+                            genre
+                        );
+
+                    console.log(
+                        "Audio URL :",
+                        audioUrl
+                    );
+
+                    // ==================
+                    // SAUVEGARDE MP3
+                    // ==================
+
+                    const id =
+                        generateId();
+
+                    const filePath =
+                        path.join(
+                            __dirname,
+                            "temp",
+                            `${id}.mp3`
+                        );
+
+                    await downloadFile(
+                        audioUrl,
+                        filePath
+                    );
+
+                    downloads.set(
+                        id,
+                        filePath
+                    );
+
+                    const downloadUrl =
+                        `${process.env.BASE_URL}/download/${id}`;
+
+                    ws.send(
+                        `validé, télécharger ici "${downloadUrl}"`
+                    );
+
+                } catch (err) {
+
+                    console.log(
+                        "========== ERREUR =========="
+                    );
+
+                    if (
+                        err.response
+                    ) {
+
+                        console.log(
+                            "STATUS :",
+                            err.response.status
+                        );
+
+                        console.log(
+                            JSON.stringify(
+                                err.response.data,
+                                null,
+                                2
+                            )
+                        );
+
+                    } else {
+
+                        console.log(
+                            err.message
+                        );
+                    }
+
+                    ws.send(
+                        "erreur lors de la génération"
+                    );
+                }
+            }
+        );
+
+        ws.on(
+            "close",
+            () => {
+
+                console.log(
+                    "Client déconnecté"
                 );
 
-            } catch {}
+            }
+        );
+    }
+);
+
+// ====================================
+// DOWNLOAD UNIQUE
+// ====================================
+
+app.get(
+    "/download/:id",
+    (req, res) => {
+
+        const id =
+            req.params.id;
+
+        if (
+            !downloads.has(id)
+        ) {
+
+            return res
+                .status(404)
+                .send(
+                    "fichier introuvable"
+                );
+        }
+
+        const filePath =
+            downloads.get(id);
+
+        if (
+            !fs.existsSync(
+                filePath
+            )
+        ) {
 
             downloads.delete(id);
 
-            console.log(
-                "Fichier supprimé :",
-                id
-            );
+            return res
+                .status(404)
+                .send(
+                    "fichier supprimé"
+                );
         }
-    );
-});
 
-server.listen(PORT, () => {
+        res.download(
+            filePath,
+            `${id}.mp3`,
+            () => {
 
-    console.log(
-        `Serveur lancé sur port ${PORT}`
-    );
+                try {
 
-});
+                    fs.unlinkSync(
+                        filePath
+                    );
+
+                } catch {}
+
+                downloads.delete(id);
+
+                console.log(
+                    "Fichier supprimé"
+                );
+            }
+        );
+    }
+);
+
+// ====================================
+// START
+// ====================================
+
+server.listen(
+    PORT,
+    () => {
+
+        console.log(
+            `Serveur lancé sur ${PORT}`
+        );
+
+    }
+);
